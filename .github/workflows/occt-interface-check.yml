@@ -1,0 +1,23 @@
+name: Verify OCCT 7.9.3 bridge interfaces
+on:
+  push:
+    branches: [qa/module3-engine]
+    paths: [.github/workflows/occt-interface-check.yml, engine/module3.cpp]
+permissions:
+  contents: read
+jobs:
+  headers:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          git clone --quiet --depth 1 --branch V7_9_3 https://github.com/Open-Cascade-SAS/OCCT.git .occt-source
+          mkdir -p /tmp/occt-module3-stubs/emscripten
+          cat >/tmp/occt-module3-stubs/emscripten/bind.h <<'EOF'
+          #define EMSCRIPTEN_BINDINGS(name) void name()
+          namespace emscripten {
+            template<class T> void function(const char*, T) {}
+          }
+          EOF
+          find .occt-source/src -mindepth 1 -maxdepth 1 -type d -printf '-I%p\n' > /tmp/occt-include-paths
+          g++ -std=c++17 -I/tmp/occt-module3-stubs @/tmp/occt-include-paths -fsyntax-only engine/module3.cpp
