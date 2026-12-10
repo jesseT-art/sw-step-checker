@@ -1,4 +1,4 @@
-name: Check affected part names after STEP verification
+name: Verify STEP transfer progress and repeat audits
 on:
   push:
     branches: [qa/module3-engine]
@@ -37,29 +37,73 @@ jobs:
         run: |
           cat >/tmp/module3-progress.patch <<'PATCH'
           diff --git a/index.html b/index.html
-          index 8f18b98..c83b24c 100644
+          index 8f18b98..6e33872 100644
           --- a/index.html
           +++ b/index.html
-          @@ -4768,0 +4769,4 @@ function checkStepHealth(data){
+          @@ -4707 +4707,3 @@ const currentEntries=()=>extra?[...entries,{path:'单独选择的STP/'+extra.nam
+          -function release(){epoch++;clearTimeout(healthTimer);if(worker)worker.terminate();worker=null;if(url)URL.revokeObjectURL(url);url='';busy(false)}
+          +let phaseClock=0;
+          +const completedSteps=new Map();
+          +function release(){clearInterval(phaseClock);epoch++;clearTimeout(healthTimer);if(worker)worker.terminate();worker=null;if(url)URL.revokeObjectURL(url);url='';busy(false)}
+          @@ -4755 +4757 @@ function start(){
+          -function checkStepHealth(data){
+          +async function checkStepHealth(data){
+          @@ -4764,0 +4767,12 @@ function checkStepHealth(data){
+          +  let key='';
+          +  const lookupEpoch=epoch;
+          +  busy(true);
+          +  stage('正在识别 STEP 文件',null);
+          +  if(window.crypto?.subtle){
+          +    try{
+          +      const digest=await crypto.subtle.digest('SHA-256',bytes);
+          +      key=Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('');
+          +    }catch{}
+          +    if(epoch!==lookupEpoch)return;
+          +    if(completedSteps.has(key)){finish(completedSteps.get(key));return}
+          +  }
+          @@ -4768,0 +4783,11 @@ function checkStepHealth(data){
           +    const expectProgress=()=>{
           +      clearTimeout(healthTimer);
           +      healthTimer=setTimeout(()=>{if(id===epoch)finish({error:'timeout'})},1200000);
           +    };
-          @@ -4771 +4775,7 @@ function checkStepHealth(data){
+          +    let transferStarted=0, transferPercent=null;
+          +    const showTransfer=()=>{
+          +      const seconds=Math.floor((performance.now()-transferStarted)/1000);
+          +      const elapsed=Math.floor(seconds/60)+' 分 '+(seconds%60)+' 秒';
+          +      const percent=transferPercent===null?'':' '+transferPercent+'%';
+          +      stage('正在转换 STEP 几何'+percent+' · 已用 '+elapsed,transferPercent);
+          +    };
+          @@ -4771,2 +4796,22 @@ function checkStepHealth(data){
           -      if(m.type==='checking')stage('正在核验 STEP 实体和装配结构',null);
+          -      if(m.type==='result')finish(m.health);
           +      if(m.type==='checking'){expectProgress();stage('正在核验 STEP 实体和装配结构',null)}
           +      if(m.type==='progress'){
           +        expectProgress();
           +        const phases=['正在解析 STEP 数据','正在转换 STEP 几何','正在核验实体 '+m.completed+' / '+m.total,
           +          '正在定位异常零件','正在读取 STEP 装配树','正在展开 STEP 装配树'];
+          +        if(m.phase===1){
+          +          if(!transferStarted){transferStarted=performance.now();phaseClock=setInterval(showTransfer,1000)}
+          +          if(m.total>0)transferPercent=m.completed;
+          +          showTransfer();return;
+          +        }
+          +        clearInterval(phaseClock);
           +        stage(phases[m.phase],m.phase===2&&m.total?Math.round(100*m.completed/m.total):null);
           +      }
-          @@ -4776 +4786 @@ function checkStepHealth(data){
+          +      if(m.type==='result'){
+          +        const h=m.health;
+          +        if(key&&!h.error&&(h.healthStatus==='fail'||h.countStatus==='ready'||h.countStatus==='part')
+          +          &&!h.warnings?.length&&!h.countWarnings?.length&&!h.defects?.some(d=>d.unreadable)){
+          +          if(completedSteps.size>=8)completedSteps.delete(completedSteps.keys().next().value);
+          +          completedSteps.set(key,h);
+          +        }
+          +        finish(h);
+          +      }
+          @@ -4776 +4821 @@ function checkStepHealth(data){
           -    healthTimer=setTimeout(()=>{if(id===epoch)finish({error:'timeout'})},600000);
           +    expectProgress();
           PATCH
           git apply --unidiff-zero /tmp/module3-progress.patch
-          echo '99b6a0c2d6eea48358c099da3d47199eede7ad427f4fc08750c5a525f3cb4ead  index.html' | sha256sum -c
+          echo 'd24e99cf365663d12f8154598664bd9f23cf8ab5a4ab96dd57bcf3c8ab19612f  index.html' | sha256sum -c
       - name: Exercise Chromium and WebKit with STEP files
         run: |
           npm install --no-save --no-package-lock playwright@1.58.2
@@ -70,17 +114,19 @@ jobs:
         run: |
           mkdir /tmp/module3-perf
           cp engine/{module3.cpp,runner.js,module3.mjs,module3.wasm} /tmp/module3-perf/
+          cp engine/qa/check-page.mjs /tmp/module3-perf/check-page.mjs
           cp index.html /tmp/module3-perf/index.html
           git reset --hard HEAD
-          git fetch origin qa/module3-labels
-          git checkout -B perf-release origin/qa/module3-labels
+          git fetch origin qa/step-transfer-feedback
+          git checkout -B perf-release origin/qa/step-transfer-feedback
           cp /tmp/module3-perf/module3.* engine/
           cp /tmp/module3-perf/runner.js engine/
           cp /tmp/module3-perf/index.html index.html
+          cp /tmp/module3-perf/check-page.mjs engine/qa/check-page.mjs
           git config user.name github-actions[bot]
           git config user.email 41898282+github-actions[bot]@users.noreply.github.com
-          git add index.html engine/{module3.cpp,runner.js,module3.mjs,module3.wasm}
+          git add index.html engine/qa/check-page.mjs engine/{module3.cpp,runner.js,module3.mjs,module3.wasm}
           if git diff --cached --quiet; then exit 0; fi
-          git commit -m "Identify affected components by placed XDE geometry"
+          git commit -m "Show kernel transfer progress and reuse completed STEP checks"
           sha256sum engine/module3.wasm
-          git push origin HEAD:qa/module3-labels
+          git push origin HEAD:qa/step-transfer-feedback
