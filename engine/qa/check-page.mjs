@@ -53,7 +53,7 @@ try{
       for(const name of names){
         const [verdict,count,invalid,hasRows]=expected[name];
         await page.locator('#stepInput').setInputFiles({name:name+'.step',mimeType:'application/octet-stream',
-          buffer:gunzipSync(Buffer.from(fixtures[name].gzipBase64,'base64'))});
+          buffer:gunzipSync(Buffer.from(fixtures[name+'.step'].gzipBase64,'base64'))});
         await page.locator('#result').waitFor({timeout:120000});
         assert.equal(await page.locator('#verdict').textContent(),verdict,name);
         const values=await page.locator('#rules .metric-value').allTextContents();
