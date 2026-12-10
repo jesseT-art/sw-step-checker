@@ -4766,14 +4766,24 @@ function checkStepHealth(data){
     stage('正在加载模块三 CAD 内核',null);busy(true);
     const w=new Worker(new URL('engine/runner.js',window.location.href),{type:'module'});
     worker=w;const id=++epoch;
+    const expectProgress=()=>{
+      clearTimeout(healthTimer);
+      healthTimer=setTimeout(()=>{if(id===epoch)finish({error:'timeout'})},1200000);
+    };
     w.onmessage=({data:m})=>{
       if(id!==epoch)return;
-      if(m.type==='checking')stage('正在核验 STEP 实体和装配结构',null);
+      if(m.type==='checking'){expectProgress();stage('正在核验 STEP 实体和装配结构',null)}
+      if(m.type==='progress'){
+        expectProgress();
+        const phases=['正在解析 STEP 数据','正在转换 STEP 几何','正在核验实体 '+m.completed+' / '+m.total,
+          '正在定位异常零件','正在读取 STEP 装配树','正在展开 STEP 装配树'];
+        stage(phases[m.phase],m.phase===2&&m.total?Math.round(100*m.completed/m.total):null);
+      }
       if(m.type==='result')finish(m.health);
     };
     w.onerror=()=>{if(id===epoch)finish({error:'engine_unavailable'})};
     w.onmessageerror=()=>{if(id===epoch)finish({error:'read_failed'})};
-    healthTimer=setTimeout(()=>{if(id===epoch)finish({error:'timeout'})},600000);
+    expectProgress();
     w.postMessage(bytes,[bytes]);
   }catch{finish({error:'engine_unavailable'})}
 }
