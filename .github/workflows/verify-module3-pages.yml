@@ -1,0 +1,16 @@
+name: Verify Module 3 on GitHub Pages
+on:
+  push:
+    branches: [qa/module3-engine]
+    paths: [.github/workflows/verify-module3-pages.yml]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          npm install --no-save --no-package-lock playwright@1.58.2
+          npx playwright install --with-deps chromium webkit
+          PAGES_URL=https://jesset-art.github.io/sw-step-checker/ node engine/qa/check-page.mjs
