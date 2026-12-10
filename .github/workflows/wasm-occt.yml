@@ -1,0 +1,42 @@
+name: Build OCCT 7.9.3 WebAssembly libraries
+on:
+  push:
+    branches: [qa/module3-engine]
+    paths: [.github/workflows/wasm-occt.yml]
+permissions:
+  contents: read
+jobs:
+  occt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: occt
+        with:
+          path: .occt-install
+          key: occt-7.9.3-emsdk-3.1.73-step-o2-exceptions-v1
+      - if: steps.occt.outputs.cache-hit != 'true'
+        name: Compile the STEP and XDE toolkits
+        shell: bash
+        run: |
+          git clone --quiet --depth 1 --branch V7_9_3 https://github.com/Open-Cascade-SAS/OCCT.git .occt-source
+          docker run --rm -v "$PWD:/src" -w /src emscripten/emsdk:3.1.73 bash -eo pipefail -c '
+            emcmake cmake -S .occt-source -B .occt-build -DCMAKE_BUILD_TYPE=Release \
+              -DINSTALL_DIR=/src/.occt-install -DINSTALL_DIR_LIB=lib -DINSTALL_DIR_INCLUDE=include \
+              -DBUILD_LIBRARY_TYPE=Static -DBUILD_ADDITIONAL_TOOLKITS=TKDESTEP \
+              -DBUILD_MODULE_FoundationClasses=OFF -DBUILD_MODULE_ModelingData=OFF \
+              -DBUILD_MODULE_ModelingAlgorithms=OFF -DBUILD_MODULE_Visualization=OFF \
+              -DBUILD_MODULE_ApplicationFramework=OFF -DBUILD_MODULE_DataExchange=OFF \
+              -DBUILD_MODULE_DETools=OFF -DBUILD_MODULE_Draw=OFF \
+              -DUSE_FREETYPE=OFF -DUSE_TBB=OFF -DUSE_TK=OFF -DUSE_XLIB=OFF \
+              -DUSE_OPENGL=OFF -DUSE_GLES2=OFF \
+              -DCMAKE_CXX_FLAGS=-fexceptions -DCMAKE_C_FLAGS=-fexceptions \
+              -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG" -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG"
+            cmake --build .occt-build --parallel 4 > .occt-compile.log 2>&1 || { tail -100 .occt-compile.log; exit 1; }
+            cmake --install .occt-build
+            cp .occt-source/LICENSE_LGPL_21.txt .occt-source/OCCT_LGPL_EXCEPTION.txt .occt-install/
+            chmod -R a+rX .occt-install
+          '
+          test -f .occt-install/lib/libTKDESTEP.a
+          test -f .occt-install/include/STEPCAFControl_Reader.hxx
