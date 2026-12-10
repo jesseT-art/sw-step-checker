@@ -1,9 +1,7 @@
 #include <BRep_Tool.hxx>
-#include <BRepBndLib.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepCheck_Result.hxx>
 #include <BRepGProp.hxx>
-#include <Bnd_Box.hxx>
 #include <GProp_GProps.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <Interface_Check.hxx>
@@ -13,16 +11,19 @@
 #include <STEPControl_Reader.hxx>
 #include <Standard_Failure.hxx>
 #include <StepBasic_ProductDefinition.hxx>
+#include <StepData_StepModel.hxx>
 #include <StepRepr_AssemblyComponentUsage.hxx>
+#include <StepRepr_Representation.hxx>
+#include <StepRepr_RepresentationRelationship.hxx>
+#include <StepRepr_RepresentationRelationshipWithTransformation.hxx>
+#include <StepShape_ManifoldSolidBrep.hxx>
 #include <TCollection_AsciiString.hxx>
 #include <TCollection_ExtendedString.hxx>
 #include <TDF_LabelSequence.hxx>
 #include <TDF_Tool.hxx>
-#include <TDataStd_Name.hxx>
 #include <TDocStd_Document.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
-#include <TopLoc_Location.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
@@ -30,7 +31,6 @@
 #include <XSControl_TransferReader.hxx>
 #include <XSControl_WorkSession.hxx>
 
-#include <algorithm>
 #include <cmath>
 #include <functional>
 #include <iomanip>
@@ -64,8 +64,7 @@ struct SolidFinding {
   bool unreadable = false;
   bool shellContainment = false;
   double volume = 0;
-  gp_Pnt center;
-  Bnd_Box bounds;
+  TopoDS_Shape shape;
   std::set<std::string> partNames;
 };
 
@@ -157,6 +156,7 @@ bool looseGeometry(const TopoDS_Shape& shape) {
 SolidFinding inspectSolid(const TopoDS_Shape& solid, int index) {
   SolidFinding result;
   result.index = index;
+  result.shape = solid;
   try {
     BRepCheck_Analyzer analyzer(solid);
     result.invalid = !analyzer.IsValid();
@@ -178,20 +178,86 @@ SolidFinding inspectSolid(const TopoDS_Shape& solid, int index) {
     GProp_GProps volume;
     BRepGProp::VolumeProperties(solid, volume);
     result.volume = volume.Mass();
-    result.center = volume.CentreOfMass();
     result.unreadable |= !std::isfinite(result.volume);
     result.nonPositiveVolume = std::isfinite(result.volume) && result.volume <= 0;
   } catch (const Standard_Failure&) {
     result.unreadable = true;
-  }
-  if (!result.unreadable && (result.invalid || result.open || result.nonPositiveVolume)) {
-    BRepBndLib::Add(solid, result.bounds, false);
   }
   return result;
 }
 
 bool hasIssue(const SolidFinding& finding) {
   return finding.invalid || finding.open || finding.nonPositiveVolume || finding.unreadable;
+}
+
+void identifyFindings(const STEPControl_Reader& reader, std::vector<SolidFinding>& findings) {
+  using Representation = const StepRepr_Representation*;
+  using Definition = const StepRepr_RepresentationItem*;
+  std::unordered_map<const TopoDS_TShape*, std::vector<std::size_t>> suspectShapes;
+  std::vector<std::set<int>> stepIds(findings.size());
+  for (std::size_t i = 0; i < findings.size(); ++i) {
+    suspectShapes[findings[i].shape.TShape().get()].push_back(i);
+  }
+
+  const auto model = reader.StepModel();
+  const auto transfer = reader.WS()->TransferReader();
+  std::unordered_map<Definition, std::vector<std::size_t>> suspectDefinitions;
+  std::vector<Representation> representations;
+  std::unordered_map<Representation, std::vector<Representation>> neighbors;
+  for (int i = 1; i <= model->NbEntities(); ++i) {
+    const auto& entity = model->Value(i);
+    const auto body = Handle(StepShape_ManifoldSolidBrep)::DownCast(entity);
+    if (!body.IsNull()) {
+      const auto shape = transfer->ShapeResult(body);
+      if (shape.IsNull()) continue;
+      const auto found = suspectShapes.find(shape.TShape().get());
+      if (found == suspectShapes.end()) continue;
+      suspectDefinitions.emplace(body.get(), found->second);
+      for (const auto defect : found->second) stepIds[defect].insert(model->IdentLabel(body));
+      continue;
+    }
+    const auto representation = Handle(StepRepr_Representation)::DownCast(entity);
+    if (!representation.IsNull()) {
+      representations.push_back(representation.get());
+      continue;
+    }
+    const auto relation = Handle(StepRepr_RepresentationRelationship)::DownCast(entity);
+    if (relation.IsNull() || relation->IsKind(STANDARD_TYPE(StepRepr_RepresentationRelationshipWithTransformation))) continue;
+    const auto a = relation->Rep1();
+    const auto b = relation->Rep2();
+    if (a.IsNull() || b.IsNull()) continue;
+    neighbors[a.get()].push_back(b.get());
+    neighbors[b.get()].push_back(a.get());
+  }
+
+  if (suspectDefinitions.empty()) return;
+  for (const auto rep : representations) {
+    std::set<std::size_t> involved;
+    for (int i = 1; i <= rep->NbItems(); ++i) {
+      const auto item = suspectDefinitions.find(rep->ItemsValue(i).get());
+      if (item != suspectDefinitions.end()) involved.insert(item->second.begin(), item->second.end());
+    }
+    if (involved.empty()) continue;
+    std::unordered_set<Representation> seen;
+    std::vector<Representation> queue = {rep};
+    for (std::size_t i = 0; i < queue.size(); ++i) {
+      const auto linked = queue[i];
+      if (!seen.insert(linked).second) continue;
+      const auto name = linked->Name();
+      const std::string label = name.IsNull() ? "" : name->ToCString();
+      if (!label.empty() && label != "NONE") {
+        for (const auto defect : involved) findings[defect].partNames.insert(label);
+      }
+      const auto next = neighbors.find(linked);
+      if (next != neighbors.end()) queue.insert(queue.end(), next->second.begin(), next->second.end());
+    }
+  }
+  for (std::size_t i = 0; i < findings.size(); ++i) {
+    if (!findings[i].partNames.empty()) continue;
+    for (const int id : stepIds[i]) {
+      if (id > 0) findings[i].partNames.insert("STEP #" + std::to_string(id));
+    }
+  }
 }
 
 Health inspectHealth() {
@@ -211,6 +277,15 @@ Health inspectHealth() {
     auto finding = inspectSolid(solids(index), index);
     if (hasIssue(finding)) result.findings.push_back(std::move(finding));
   }
+  if (!result.findings.empty()) {
+    try {
+      identifyFindings(reader, result.findings);
+    } catch (const std::exception&) {
+      result.warnings.insert("part_names_unavailable");
+    } catch (const Standard_Failure&) {
+      result.warnings.insert("part_names_unavailable");
+    }
+  }
   return result;
 }
 
@@ -220,40 +295,7 @@ std::string labelKey(const TDF_Label& label) {
   return out.ToCString();
 }
 
-std::string productName(const TDF_Label& label) {
-  Handle(TDataStd_Name) name;
-  if (!label.FindAttribute(TDataStd_Name::GetID(), name)) return labelKey(label);
-  const auto& value = name->Get();
-  std::vector<char> buffer(value.LengthOfCString() + 1);
-  auto position = buffer.data();
-  value.ToUTF8CString(position);
-  return buffer.data();
-}
-
-void matchFindings(const TopoDS_Shape& located, const std::string& name,
-                   std::vector<SolidFinding>& findings) {
-  TopTools_IndexedMapOfShape map;
-  TopExp::MapShapes(located, TopAbs_SOLID, map);
-  for (int i = 1; i <= map.Extent(); ++i) {
-    GProp_GProps properties;
-    BRepGProp::VolumeProperties(map(i), properties);
-    const double mass = properties.Mass();
-    const auto center = properties.CentreOfMass();
-    for (auto& row : findings) {
-      if (!row.unreadable && std::abs(row.volume - mass) <= std::max(1e-6, std::abs(mass) * 1e-8) &&
-          row.center.Distance(center) <= 1e-5) {
-        Bnd_Box bounds;
-        BRepBndLib::Add(map(i), bounds, false);
-        if (bounds.IsVoid() || row.bounds.IsVoid() ||
-            bounds.CornerMin().Distance(row.bounds.CornerMin()) > 1e-5 ||
-            bounds.CornerMax().Distance(row.bounds.CornerMax()) > 1e-5) continue;
-        row.partNames.insert(name);
-      }
-    }
-  }
-}
-
-Count inspectOccurrences(bool allowCount, std::vector<SolidFinding>& findings) {
+Count inspectOccurrences() {
   Count result;
   STEPCAFControl_Reader reader;
   reader.SetNameMode(true);
@@ -273,13 +315,12 @@ Count inspectOccurrences(bool allowCount, std::vector<SolidFinding>& findings) {
   std::unordered_map<std::string, bool> definitionValid;
   int visited = 0;
 
-  std::function<void(const TDF_Label&, const TopLoc_Location&, int)> visit =
-    [&](const TDF_Label& occurrence, const TopLoc_Location& parent, int depth) {
+  std::function<void(const TDF_Label&, int)> visit =
+    [&](const TDF_Label& occurrence, int depth) {
       if (depth > maxDepth || ++visited > maxOccurrences) {
         result.warnings.insert("incomplete_traversal");
         return;
       }
-      const auto location = parent * tool->GetLocation(occurrence);
       TDF_Label definition = occurrence;
       if (tool->IsReference(occurrence) && !tool->GetReferredShape(occurrence, definition)) {
         result.warnings.insert("missing_products");
@@ -300,13 +341,13 @@ Count inspectOccurrences(bool allowCount, std::vector<SolidFinding>& findings) {
         tool->GetComponents(definition, children, false);
         if (!children.Length()) result.warnings.insert("incomplete_traversal");
         for (int i = 1; i <= children.Length() && visited <= maxOccurrences; ++i) {
-          visit(children.Value(i), location, depth + 1);
+          visit(children.Value(i), depth + 1);
         }
       } else {
         const auto shape = tool->GetShape(definition);
         if (shape.IsNull()) {
           result.warnings.insert("missing_leaf_geometry");
-        } else if (allowCount) {
+        } else {
           auto cached = definitionValid.find(key);
           if (cached == definitionValid.end()) {
             TopTools_IndexedMapOfShape solids;
@@ -319,15 +360,13 @@ Count inspectOccurrences(bool allowCount, std::vector<SolidFinding>& findings) {
           }
           if (cached->second) ++result.occurrences;
           else result.warnings.insert("missing_leaf_geometry");
-        } else {
-          matchFindings(shape.Moved(location), productName(definition), findings);
         }
       }
       ancestry.erase(key);
     };
 
   for (int i = 1; i <= roots.Length() && visited <= maxOccurrences; ++i) {
-    visit(roots.Value(i), TopLoc_Location(), 0);
+    visit(roots.Value(i), 0);
   }
   if (result.assembly != (structure.relations > 0)) result.warnings.insert("unverified_assembly_structure");
   result.singlePart = roots.Length() == 1 && result.occurrences == 1;
@@ -361,13 +400,13 @@ std::string module3() {
     const bool failure = !health.solids || health.looseGeometry || !health.findings.empty();
     const bool healthy = !failure && health.warnings.empty();
     Count count;
-    if (healthy || !health.findings.empty()) {
+    if (healthy) {
       try {
-        count = inspectOccurrences(healthy, health.findings);
+        count = inspectOccurrences();
       } catch (const std::exception&) {
-        count.warnings.insert(healthy ? "incomplete_traversal" : "part_names_unavailable");
+        count.warnings.insert("incomplete_traversal");
       } catch (const Standard_Failure&) {
-        count.warnings.insert(healthy ? "incomplete_traversal" : "part_names_unavailable");
+        count.warnings.insert("incomplete_traversal");
       }
     }
     const bool complete = healthy && count.warnings.empty() && count.assembly && count.occurrences > 1;
