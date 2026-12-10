@@ -4447,7 +4447,6 @@ const healthMessages={
   incomplete_file:'STEP 结束标记缺失或文件不完整。',
   external_reference:'STEP 包含外部引用，请提供自包含的总装文件。',
   read_failed:'STEP 无法读取。',
-  entity_limit:'STEP 数据记录超过模块三的上限。',
   invalid_product_graph:'STEP 装配引用存在循环或层级超限。',
   missing_products:'STEP 装配存在未解析的产品或引用。',
   model_check_failed:'STEP 数据检查存在错误。',
@@ -4461,7 +4460,7 @@ const healthMessages={
   part_names_unavailable:'部分实体未能定位到零件名称。',
   engine_unavailable:'浏览器未能加载或运行模块三内核。',
   memory:'浏览器可用内存不足，STEP 健康检查未完成。',
-  timeout:'STEP 核验超时，结果待复核。',
+  timeout:'STEP 检测超时，未取得完整结果。',
 };
 const healthMessage=key=>healthMessages[key]||'STEP 核验未完成。';
 
@@ -4472,14 +4471,18 @@ function module3Metrics(raw) {
   ].filter(Boolean).join('，')}));
   const totals={invalid:0,open:0,nonPositiveVolume:0,unreadable:0};
   for(const finding of findings)for(const key of Object.keys(totals))totals[key]+=Number(!!finding[key]);
+  const warnings=raw.warnings||[];
+  const complete=!raw.error && Number.isInteger(raw.solids) && !totals.unreadable &&
+    !warnings.some(key=>key!=='part_names_unavailable') && raw.healthStatus!=='review';
+  const invalidValue=complete?totals.invalid+' 个':totals.invalid?'至少 '+totals.invalid+' 个':'未算出';
   const details=raw.error?healthMessage(raw.error):[
-    '已检查 '+raw.solids+' 个实体。无效 '+totals.invalid+'，未闭合 '+totals.open+'，体积非正 '+totals.nonPositiveVolume+'。',
+    '已读取 '+raw.solids+' 个实体。已检出无效 '+totals.invalid+'，未闭合 '+totals.open+'，体积非正 '+totals.nonPositiveVolume+'。',
     !raw.solids?'未读出实体。':'',
     raw.loose?'检出独立曲面、线或点。':'',
     totals.unreadable?'另有 '+totals.unreadable+' 个实体检查有异常。':'',
-    ...(raw.warnings||[]).map(healthMessage),
+    ...warnings.map(healthMessage),
   ].filter(Boolean).join(' ');
-  const solid={key:'solid',state:raw.error?'review':raw.healthStatus,value:raw.error?'待核验':totals.invalid+' 个',why:details};
+  const solid={key:'solid',state:raw.error?'review':raw.healthStatus,value:invalidValue,why:details};
   const ready=raw.countStatus==='ready';
   const count={
     key:'count',
@@ -4488,7 +4491,8 @@ function module3Metrics(raw) {
     why:ready?'按 STEP 装配树逐件统计，重复安装分别计入。':
       raw.countStatus==='part'?'只识别到单个零件，需提供整机总装 STEP。':
       raw.countStatus==='review'?(raw.countWarnings||[]).map(healthMessage).join(' ')||'缺少可核验的 STEP 装配结构。':
-      'STEP 健康前置未通过或待复核，暂不出具正式零件数。',
+      raw.error?'未执行零件统计。'+details:
+      (raw.healthStatus==='fail'?'健康检查未通过。':'健康检查未完成。')+details,
   };
   return {rules:[count,solid],findings,solids:raw.solids,
     verdict:solid.state==='fail'?'fail':solid.state==='pass'&&ready?'pass':'review'};
@@ -4656,7 +4660,7 @@ const criteria={
   count:{label:'STEP 安装零件数',icon:'count',unit:'按装配叶节点逐件统计',description:'通过健康前置后递归展开 STEP 装配树。螺丝安装 20 次计 20 件，多实体叶零件计一件。'},
   solid:{label:'无效实体',icon:'review',unit:'按 STEP 内核核验结果',description:'逐实体检查形状有效、闭合、体积为正，并检查独立曲面、线、点和转换完整性。健康检查未完成或未通过时，暂不出具正式零件数。'}
 };
-const states={pass:'STEP 健康检查通过',fail:'STEP 健康检查未通过',review:'STEP 核验待复核'};
+const states={pass:'STEP 健康检查通过',fail:'STEP 健康检查未通过',review:'STEP 未取得完整检测结果'};
 const labels=Object.fromEntries(Object.entries(criteria).map(([key,rule])=>[key,rule.label]));
 function icon(name){
   const ns='http://www.w3.org/2000/svg';
