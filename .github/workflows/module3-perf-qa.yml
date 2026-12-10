@@ -1,4 +1,4 @@
-name: Verify STEP transfer progress and repeat audits
+name: Verify complete STEP checks beyond two million records
 on:
   push:
     branches: [qa/module3-engine]
@@ -37,18 +37,44 @@ jobs:
         run: |
           cat >/tmp/module3-progress.patch <<'PATCH'
           diff --git a/index.html b/index.html
-          index 8f18b98..6e33872 100644
+          index 8f18b98..99e653c 100644
           --- a/index.html
           +++ b/index.html
-          @@ -4707 +4707,3 @@ const currentEntries=()=>extra?[...entries,{path:'单独选择的STP/'+extra.nam
+          @@ -4450 +4449,0 @@ const healthMessages={
+          -  entity_limit:'STEP 数据记录超过模块三的上限。',
+          @@ -4464 +4463 @@ const healthMessages={
+          -  timeout:'STEP 核验超时，结果待复核。',
+          +  timeout:'STEP 检测超时，未取得完整结果。',
+          @@ -4474,0 +4474,4 @@ function module3Metrics(raw) {
+          +  const warnings=raw.warnings||[];
+          +  const complete=!raw.error && Number.isInteger(raw.solids) && !totals.unreadable &&
+          +    !warnings.some(key=>key!=='part_names_unavailable') && raw.healthStatus!=='review';
+          +  const invalidValue=complete?totals.invalid+' 个':totals.invalid?'至少 '+totals.invalid+' 个':'未算出';
+          @@ -4476 +4479 @@ function module3Metrics(raw) {
+          -    '已检查 '+raw.solids+' 个实体。无效 '+totals.invalid+'，未闭合 '+totals.open+'，体积非正 '+totals.nonPositiveVolume+'。',
+          +    '已读取 '+raw.solids+' 个实体。已检出无效 '+totals.invalid+'，未闭合 '+totals.open+'，体积非正 '+totals.nonPositiveVolume+'。',
+          @@ -4480 +4483 @@ function module3Metrics(raw) {
+          -    ...(raw.warnings||[]).map(healthMessage),
+          +    ...warnings.map(healthMessage),
+          @@ -4482 +4485 @@ function module3Metrics(raw) {
+          -  const solid={key:'solid',state:raw.error?'review':raw.healthStatus,value:raw.error?'待核验':totals.invalid+' 个',why:details};
+          +  const solid={key:'solid',state:raw.error?'review':raw.healthStatus,value:invalidValue,why:details};
+          @@ -4491 +4494,2 @@ function module3Metrics(raw) {
+          -      'STEP 健康前置未通过或待复核，暂不出具正式零件数。',
+          +      raw.error?'未执行零件统计。'+details:
+          +      (raw.healthStatus==='fail'?'健康检查未通过。':'健康检查未完成。')+details,
+          @@ -4659 +4663 @@ const criteria={
+          -const states={pass:'STEP 健康检查通过',fail:'STEP 健康检查未通过',review:'STEP 核验待复核'};
+          +const states={pass:'STEP 健康检查通过',fail:'STEP 健康检查未通过',review:'STEP 未取得完整检测结果'};
+          @@ -4707 +4711,3 @@ const currentEntries=()=>extra?[...entries,{path:'单独选择的STP/'+extra.nam
           -function release(){epoch++;clearTimeout(healthTimer);if(worker)worker.terminate();worker=null;if(url)URL.revokeObjectURL(url);url='';busy(false)}
           +let phaseClock=0;
           +const completedSteps=new Map();
           +function release(){clearInterval(phaseClock);epoch++;clearTimeout(healthTimer);if(worker)worker.terminate();worker=null;if(url)URL.revokeObjectURL(url);url='';busy(false)}
-          @@ -4755 +4757 @@ function start(){
+          @@ -4755 +4761 @@ function start(){
           -function checkStepHealth(data){
           +async function checkStepHealth(data){
-          @@ -4764,0 +4767,12 @@ function checkStepHealth(data){
+          @@ -4764,0 +4771,12 @@ function checkStepHealth(data){
           +  let key='';
           +  const lookupEpoch=epoch;
           +  busy(true);
@@ -61,7 +87,7 @@ jobs:
           +    if(epoch!==lookupEpoch)return;
           +    if(completedSteps.has(key)){finish(completedSteps.get(key));return}
           +  }
-          @@ -4768,0 +4783,11 @@ function checkStepHealth(data){
+          @@ -4768,0 +4787,11 @@ function checkStepHealth(data){
           +    const expectProgress=()=>{
           +      clearTimeout(healthTimer);
           +      healthTimer=setTimeout(()=>{if(id===epoch)finish({error:'timeout'})},1200000);
@@ -73,7 +99,7 @@ jobs:
           +      const percent=transferPercent===null?'':' '+transferPercent+'%';
           +      stage('正在转换 STEP 几何'+percent+' · 已用 '+elapsed,transferPercent);
           +    };
-          @@ -4771,2 +4796,22 @@ function checkStepHealth(data){
+          @@ -4771,2 +4800,22 @@ function checkStepHealth(data){
           -      if(m.type==='checking')stage('正在核验 STEP 实体和装配结构',null);
           -      if(m.type==='result')finish(m.health);
           +      if(m.type==='checking'){expectProgress();stage('正在核验 STEP 实体和装配结构',null)}
@@ -98,12 +124,12 @@ jobs:
           +        }
           +        finish(h);
           +      }
-          @@ -4776 +4821 @@ function checkStepHealth(data){
+          @@ -4776 +4825 @@ function checkStepHealth(data){
           -    healthTimer=setTimeout(()=>{if(id===epoch)finish({error:'timeout'})},600000);
           +    expectProgress();
           PATCH
           git apply --unidiff-zero /tmp/module3-progress.patch
-          echo 'd24e99cf365663d12f8154598664bd9f23cf8ab5a4ab96dd57bcf3c8ab19612f  index.html' | sha256sum -c
+          echo '75155318e55fac4d9a97297105ecfbc733caedd9e291e83c35967f31c335a563  index.html' | sha256sum -c
       - name: Exercise Chromium and WebKit with STEP files
         run: |
           npm install --no-save --no-package-lock playwright@1.58.2
@@ -115,18 +141,20 @@ jobs:
           mkdir /tmp/module3-perf
           cp engine/{module3.cpp,runner.js,module3.mjs,module3.wasm} /tmp/module3-perf/
           cp engine/qa/check-page.mjs /tmp/module3-perf/check-page.mjs
+          cp engine/qa/check-engine.mjs /tmp/module3-perf/check-engine.mjs
           cp index.html /tmp/module3-perf/index.html
           git reset --hard HEAD
-          git fetch origin qa/step-transfer-feedback
-          git checkout -B perf-release origin/qa/step-transfer-feedback
+          git fetch origin qa/step-large-results
+          git checkout -B perf-release origin/qa/step-large-results
           cp /tmp/module3-perf/module3.* engine/
           cp /tmp/module3-perf/runner.js engine/
           cp /tmp/module3-perf/index.html index.html
           cp /tmp/module3-perf/check-page.mjs engine/qa/check-page.mjs
+          cp /tmp/module3-perf/check-engine.mjs engine/qa/check-engine.mjs
           git config user.name github-actions[bot]
           git config user.email 41898282+github-actions[bot]@users.noreply.github.com
-          git add index.html engine/qa/check-page.mjs engine/{module3.cpp,runner.js,module3.mjs,module3.wasm}
+          git add engine/qa/check-engine.mjs index.html engine/qa/check-page.mjs engine/{module3.cpp,runner.js,module3.mjs,module3.wasm}
           if git diff --cached --quiet; then exit 0; fi
-          git commit -m "Show kernel transfer progress and reuse completed STEP checks"
+          git commit -m "Check large STEP files and report only verified totals"
           sha256sum engine/module3.wasm
-          git push origin HEAD:qa/step-transfer-feedback
+          git push origin HEAD:qa/step-large-results
