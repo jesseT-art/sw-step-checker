@@ -1,4 +1,5 @@
 #include <BRep_Tool.hxx>
+#include <Message_ProgressIndicator.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepCheck_Result.hxx>
@@ -202,13 +203,27 @@ bool hasIssue(const SolidFinding& finding) {
   return finding.invalid || finding.open || finding.nonPositiveVolume || finding.unreadable;
 }
 
+class TransferProgress final : public Message_ProgressIndicator {
+protected:
+  void Show(const Message_ProgressScope&, const Standard_Boolean) override {
+    const int percent = static_cast<int>(GetPosition() * 100.0);
+    if (percent > lastPercent) {
+      lastPercent = percent;
+      progress(1, percent, 100);
+    }
+  }
+private:
+  int lastPercent = -1;
+};
+
 Health inspectHealth(STEPControl_Reader& reader) {
   Health result;
   progress(0);
   readStep(reader, result.warnings);
   progress(1);
   const int roots = reader.NbRootsForTransfer();
-  if (!roots || reader.TransferRoots() != roots) result.warnings.insert("root_transfer_incomplete");
+  Handle(TransferProgress) indicator = new TransferProgress();
+  if (!roots || reader.TransferRoots(indicator->Start()) != roots) result.warnings.insert("root_transfer_incomplete");
   checkTransfer(reader, result.warnings);
   const auto shape = reader.OneShape();
   if (shape.IsNull()) throw std::runtime_error("no_readable_shape");
@@ -383,13 +398,22 @@ std::string module3() {
     const bool healthy = !failure && health.warnings.empty();
     Count count;
     if (healthy) {
-      reader.reset();
       try {
-        count = inspectOccurrences(true, health.findings);
+        count = inspectOccurrences(true, health.findings, reader->WS());
       } catch (const std::exception&) {
         count.warnings.insert("incomplete_traversal");
       } catch (const Standard_Failure&) {
         count.warnings.insert("incomplete_traversal");
+      }
+      reader.reset();
+      if (!count.warnings.empty() || !count.occurrences) {
+        try {
+          count = inspectOccurrences(true, health.findings);
+        } catch (const std::exception&) {
+          count.warnings.insert("incomplete_traversal");
+        } catch (const Standard_Failure&) {
+          count.warnings.insert("incomplete_traversal");
+        }
       }
     } else if (!health.findings.empty()) {
       try {
