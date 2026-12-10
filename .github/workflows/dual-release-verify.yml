@@ -6,7 +6,7 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: dual-geometry-qa
+  group: module3-cached-dual-geometry
   cancel-in-progress: true
 jobs:
   web-engine:
@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: qa/dual-geometry
+          ref: 2e797cd99f882e983e2c390ee579dd2e827a78f7
       - uses: actions/cache/restore@v4
         with:
           path: .occt-install
