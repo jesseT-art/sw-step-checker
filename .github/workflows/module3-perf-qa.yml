@@ -1,0 +1,55 @@
+name: Validate the large-STEP optimization
+on:
+  push:
+    branches: [qa/module3-engine]
+    paths: [.github/workflows/module3-perf-qa.yml, engine/module3.cpp, engine/runner.js]
+permissions:
+  contents: write
+concurrency:
+  group: module3-perf-qa
+  cancel-in-progress: true
+jobs:
+  web-engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: .occt-install
+          key: occt-7.9.3-emsdk-3.1.73-step-o2-exceptions-v1
+          fail-on-cache-miss: true
+      - name: Link the STEP module
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e EM_CACHE=/tmp/emscripten-cache \
+            -v "$PWD:/src" -w /src emscripten/emsdk:3.1.73 bash -eo pipefail -c '
+              em++ -O2 -std=c++17 -fexceptions --bind -I.occt-install/include engine/module3.cpp \
+                -Wl,--start-group .occt-install/lib/*.a -Wl,--end-group \
+                -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createStepModule3 \
+                -sENVIRONMENT=web,worker,node -sALLOW_MEMORY_GROWTH=1 \
+                -sINITIAL_MEMORY=67108864 -sMAXIMUM_MEMORY=3221225472 -sSTACK_SIZE=4194304 \
+                -sFORCE_FILESYSTEM=1 -sEXPORTED_RUNTIME_METHODS=FS \
+                -o engine/module3.mjs
+            '
+      - name: Assert parity with AI Checker reference results
+        run: node engine/qa/check-engine.mjs
+      - name: Exercise Chromium and WebKit with STEP files
+        run: |
+          npm install --no-save --no-package-lock playwright@1.58.2
+          npx playwright install --with-deps chromium webkit
+          node engine/qa/check-page.mjs
+      - name: Stage the tested assets on the release branch
+        shell: bash
+        run: |
+          mkdir /tmp/module3-perf
+          cp engine/{module3.cpp,runner.js,module3.mjs,module3.wasm} /tmp/module3-perf/
+          git fetch origin qa/module3-performance
+          git checkout -B perf-release origin/qa/module3-performance
+          cp /tmp/module3-perf/* engine/
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git add engine/{module3.cpp,runner.js,module3.mjs,module3.wasm}
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Reuse the STEP transfer for defect names and avoid worker file copies"
+          sha256sum engine/module3.wasm
+          git push origin HEAD:qa/module3-performance
