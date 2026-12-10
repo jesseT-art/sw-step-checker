@@ -48,11 +48,22 @@ try{
           unexpected.push(request.method()+' '+url.origin);
         }
       });
+      await page.addInitScript(()=>{
+        const BrowserWorker=window.Worker;
+        window.geometryStarts=0;
+        window.Worker=class extends BrowserWorker{
+          constructor(url, options){
+            super(url, options);
+            if(String(url).includes('/engine/runner.js')) window.geometryStarts++;
+          }
+        };
+      });
       await page.goto(origin);
       await page.locator('#chooseStep').waitFor();
-      for(const name of names){
+      let completed=0;
+      for(const name of [...names,names[0]]){
         const [verdict,count,invalid,hasRows]=expected[name];
-        await page.locator('#stepInput').setInputFiles({name:name+'.step',mimeType:'application/octet-stream',
+        await page.locator('#stepInput').setInputFiles({name:'assembly.step',mimeType:'application/octet-stream',
           buffer:gunzipSync(Buffer.from(fixtures[name+'.step'].gzipBase64,'base64'))});
         await page.locator('#result').waitFor({timeout:120000});
         assert.equal(await page.locator('#verdict').textContent(),verdict,name);
@@ -60,6 +71,8 @@ try{
         assert.deepEqual(values.slice(2),[count,invalid],name);
         assert.equal(await page.locator('#invalidPanel').isVisible(),hasRows,name);
         if(hasRows)assert.match(await page.locator('#invalidRows').textContent(),/solid_0001/);
+        completed++;
+        assert.equal(await page.evaluate(()=>window.geometryStarts),Math.min(completed,names.length));
         await page.locator('#again').click();
         console.log(type.name(),name,verdict,count,invalid);
       }
