@@ -52,7 +52,7 @@ jobs:
         run: |
           base64 --decode engine/qa/site.patch.gz.b64 | gzip -d > /tmp/module3-page.patch
           git apply --unidiff-zero /tmp/module3-page.patch
-          echo 'c809413b4de36d48fcdf8a0b640818f416982e179f6c7ce9706ef7fae3d17aa5  index.html' | sha256sum -c
+          echo '48ffb6eb8194599c57b2bb2f838aebc7aebb8c93de59397066562f227bf07e9f  index.html' | sha256sum -c
       - name: Exercise Chromium and WebKit with STEP files
         run: |
           npm install --no-save --no-package-lock playwright@1.58.2
