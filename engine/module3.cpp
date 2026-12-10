@@ -40,6 +40,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -48,7 +49,6 @@
 #include <emscripten.h>
 
 namespace {
-constexpr int maxEntities = 2'000'000;
 constexpr int maxOccurrences = 20'000;
 constexpr int maxDepth = 64;
 constexpr const char* inputPath = "/audit/input.step";
@@ -100,7 +100,6 @@ bool hasFailures(Interface_CheckIterator iterator) {
 }
 
 ModelStructure inspectGraph(const Handle(Interface_InterfaceModel)& model) {
-  if (model->NbEntities() > maxEntities) throw std::runtime_error("entity_limit");
   using Product = const StepBasic_ProductDefinition*;
   std::unordered_map<Product, std::vector<Product>> edges;
   ModelStructure result;
@@ -110,7 +109,7 @@ ModelStructure inspectGraph(const Handle(Interface_InterfaceModel)& model) {
       result.missing = true;
       continue;
     }
-    const std::string type = entity->DynamicType()->Name();
+    const std::string_view type = entity->DynamicType()->Name();
     if (type.find("Extern") != std::string::npos || type.find("Document") != std::string::npos ||
         type.find("ProductDefinitionReference") != std::string::npos) {
       throw std::runtime_error("external_reference");
@@ -394,8 +393,11 @@ std::string module3() {
   try {
     auto reader = std::make_unique<STEPControl_Reader>();
     auto health = inspectHealth(*reader);
-    const bool failure = !health.solids || health.looseGeometry || !health.findings.empty();
-    const bool healthy = !failure && health.warnings.empty();
+    const bool failure = health.looseGeometry || (!health.solids && health.warnings.empty()) ||
+      std::any_of(health.findings.begin(), health.findings.end(), [](const SolidFinding& row) {
+        return row.invalid || row.open || row.nonPositiveVolume;
+      });
+    const bool healthy = !failure && health.findings.empty() && health.warnings.empty();
     Count count;
     if (healthy) {
       try {
