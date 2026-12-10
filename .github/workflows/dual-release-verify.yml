@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 2e797cd99f882e983e2c390ee579dd2e827a78f7
+          ref: e34e19af362659071da6fde8a68c2c2432d0222c
       - uses: actions/cache/restore@v4
         with:
           path: .occt-install
