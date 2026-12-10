@@ -43,12 +43,19 @@
 #include <vector>
 
 #include <emscripten/bind.h>
+#include <emscripten.h>
 
 namespace {
 constexpr int maxEntities = 2'000'000;
 constexpr int maxOccurrences = 20'000;
 constexpr int maxDepth = 64;
 constexpr const char* inputPath = "/audit/input.step";
+
+void progress(int phase, int completed = 0, int total = 0) {
+  EM_ASM({
+    if (typeof Module['auditProgress'] === 'function') Module['auditProgress']($0, $1, $2);
+  }, phase, completed, total);
+}
 
 struct ModelStructure {
   int products = 0;
@@ -263,7 +270,9 @@ void identifyFindings(const STEPControl_Reader& reader, std::vector<SolidFinding
 Health inspectHealth() {
   Health result;
   STEPControl_Reader reader;
+  progress(0);
   readStep(reader, result.warnings);
+  progress(1);
   const int roots = reader.NbRootsForTransfer();
   if (!roots || reader.TransferRoots() != roots) result.warnings.insert("root_transfer_incomplete");
   checkTransfer(reader, result.warnings);
@@ -273,11 +282,14 @@ Health inspectHealth() {
   TopTools_IndexedMapOfShape solids;
   TopExp::MapShapes(shape, TopAbs_SOLID, solids);
   result.solids = solids.Extent();
+  progress(2, 0, result.solids);
   for (int index = 1; index <= result.solids; ++index) {
     auto finding = inspectSolid(solids(index), index);
     if (hasIssue(finding)) result.findings.push_back(std::move(finding));
+    if (index % 8 == 0 || index == result.solids) progress(2, index, result.solids);
   }
   if (!result.findings.empty()) {
+    progress(3);
     try {
       identifyFindings(reader, result.findings);
     } catch (const std::exception&) {
@@ -296,6 +308,7 @@ std::string labelKey(const TDF_Label& label) {
 }
 
 Count inspectOccurrences() {
+  progress(4);
   Count result;
   STEPCAFControl_Reader reader;
   reader.SetNameMode(true);
@@ -321,6 +334,7 @@ Count inspectOccurrences() {
         result.warnings.insert("incomplete_traversal");
         return;
       }
+      if (visited % 20 == 0) progress(5, visited);
       TDF_Label definition = occurrence;
       if (tool->IsReference(occurrence) && !tool->GetReferredShape(occurrence, definition)) {
         result.warnings.insert("missing_products");
