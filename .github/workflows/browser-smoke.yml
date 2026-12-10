@@ -46,7 +46,7 @@ jobs:
               const url = site + '?browser-qa=' + process.env.GITHUB_RUN_ID + '-' + i;
               try {
                 const response = await fetch(url, { signal: AbortSignal.timeout(12000) });
-                if (response.ok && (await response.text()).includes('id="invalidPanel"')) return url;
+                if (response.ok && (await response.text()).includes('包内 SW 零件数')) return url;
               } catch (error) {
                 if (i === 23) throw error;
               }
@@ -72,7 +72,7 @@ jobs:
               assert.equal(await page.locator('#standards input, #standards form').count(), 0);
               await page.getByRole('button', { name: '返回审核' }).click();
           
-              async function audit(selector, filename, step) {
+              async function audit(selector, filename, step, expectedCount = 5) {
                 await page.locator(selector).setInputFiles(path.resolve(filename));
                 if (step) {
                   await page.locator('#picker').waitFor();
@@ -86,7 +86,8 @@ jobs:
                 const metrics = page.locator('#rules .metric');
                 assert.equal(await metrics.count(), 4);
                 assert.equal(await metrics.nth(0).locator('.metric-value').textContent(), '60.0%');
-                assert.equal(await metrics.nth(2).locator('.metric-value').textContent(), '201件');
+                assert.equal(await metrics.nth(2).locator('.metric-label').textContent(), '包内 SW 零件数');
+                assert.equal(await metrics.nth(2).locator('.metric-value').textContent(), expectedCount + '件');
                 assert.equal(await page.locator('#rules .metric:not(:last-child) .badge').count(), 0);
               }
           
@@ -110,7 +111,10 @@ jobs:
               assert.deepEqual(dimensions, [3072, 4096]);
           
               await page.getByRole('button', { name: '新审核' }).click();
-              await audit('#folder', 'unpacked/fixture', 'valid.step');
+              const part = (await fs.readdir('unpacked/fixture')).find(name => /\.sldprt$/i.test(name));
+              await fs.mkdir('unpacked/fixture/extras');
+              await fs.copyFile(path.join('unpacked/fixture', part), path.join('unpacked/fixture/extras', part));
+              await audit('#folder', 'unpacked/fixture', 'valid.step', 6);
               assert.equal(await page.locator('#invalidPanel').isVisible(), false);
               assert.equal(await page.locator('#rules .metric').last().locator('.metric-value').textContent(), '0个');
               assert.match(await page.locator('#banner').getAttribute('class'), /\bpass\b/);
