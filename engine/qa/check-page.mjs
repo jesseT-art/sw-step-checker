@@ -8,6 +8,7 @@ const originOverride=process.env.PAGES_URL;
 const fixtures=JSON.parse(await readFile(new URL('./fixtures.json',import.meta.url),'utf8'));
 const routes=new Map([
   ['/',['../../index.html','text/html; charset=utf-8']],
+  ['/engine/sw-reader.zip',['../sw-reader.zip','application/zip']],
   ['/engine/runner.js',['../runner.js','application/javascript']],
   ['/engine/module3.mjs',['../module3.mjs','application/javascript']],
   ['/engine/module3.wasm',['../module3.wasm','application/wasm']],
@@ -28,56 +29,52 @@ if(!originOverride){
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 }
 const origin=originOverride||'http://127.0.0.1:'+server.address().port+'/';
-const expected={
-  'assembly-200':['STEP 健康检查通过','200件','0个',false],
-  'assembly-199':['STEP 健康检查通过','199件','0个',false],
-  'open-shell':['STEP 健康检查未通过','未统计','0个',false],
-  'nested-voids':['STEP 健康检查未通过','未统计','1个',true],
-};
+Object.assign(fixtures,JSON.parse(await readFile(new URL("./boundaries.json",import.meta.url),"utf8")));
+const expected=[
+  ['assembly-200','通过','通过','通过','实际安装 200 件'],
+  ['assembly-100','通过','通过','通过','实际安装 100 件'],
+  ['assembly-99','不通过','通过','不通过','实际安装 99 件'],
+  ['single-part','不通过','通过','不通过','实际安装 1 件'],
+  ['open-shell','不通过','不通过','不通过','未闭合'],
+  ['nested-voids','不通过','不通过','不通过','无效 1'],
+  ['surface-only','不通过','不通过','不通过','独立曲面'],
+];
 try{
-  for(const [type,names] of [[chromium,Object.keys(expected)],[webkit,['assembly-200','nested-voids']]]){
-    const browser=await type.launch();
+  for(const browserType of [chromium,webkit]){
+    const browser=await browserType.launch();
     try{
-      const page=await browser.newPage();
-      const problems=[];
-      const unexpected=[];
-      page.on('pageerror',error=>problems.push(error.message));
-      page.on('request',request=>{
-        const url=new URL(request.url());
-        if(/^https?:$/.test(url.protocol)&&(url.origin!==new URL(origin).origin||request.method()!=='GET')){
-          unexpected.push(request.method()+' '+url.origin);
-        }
-      });
-      await page.addInitScript(()=>{
-        const BrowserWorker=window.Worker;
-        window.geometryStarts=0;
-        window.Worker=class extends BrowserWorker{
-          constructor(url, options){
-            super(url, options);
-            if(String(url).includes('/engine/runner.js')) window.geometryStarts++;
-          }
-        };
-      });
+      const page=await browser.newPage(),errors=[],external=[];
+      page.on('pageerror',e=>errors.push(e.message));
+      page.on('request',r=>{if(/^https?:/.test(r.url()) && (new URL(r.url()).origin!==new URL(origin).origin || r.method()!=='GET'))external.push(r.url())});
       await page.goto(origin);
       await page.locator('#chooseStep').waitFor();
-      let completed=0;
-      for(const name of [...names,names[0]]){
-        const [verdict,count,invalid,hasRows]=expected[name];
-        await page.locator('#stepInput').setInputFiles({name:'assembly.step',mimeType:'application/octet-stream',
-          buffer:gunzipSync(Buffer.from(fixtures[name+'.step'].gzipBase64,'base64'))});
+      await page.locator('#openStandards').click();
+      assert.doesNotMatch(await page.locator('#standards').innerText(),/原生率/);
+      await page.locator('#backAudit').click();
+      for(const [name,verdict,solid,loose,detail] of expected){
+        const buffer=gunzipSync(Buffer.from(fixtures[name+'.step'].gzipBase64,'base64'));
+        await page.locator('#stepInput').setInputFiles({name:'test.step',mimeType:'application/octet-stream',buffer});
         await page.locator('#result').waitFor({timeout:120000});
-        assert.equal(await page.locator('#verdict').textContent(),verdict,name);
-        const values=await page.locator('#rules .metric-value').allTextContents();
-        assert.deepEqual(values.slice(2),[count,invalid],name);
-        assert.equal(await page.locator('#invalidPanel').isVisible(),hasRows,name);
-        if(hasRows)assert.match(await page.locator('#invalidRows').textContent(),/solid_0001/);
-        completed++;
-        assert.equal(await page.evaluate(()=>window.geometryStarts),Math.min(completed,names.length));
+        assert.equal(await page.locator('#verdict').textContent(),'交付审核'+verdict);
+        assert.deepEqual(await page.locator('#rules .metric-value').allTextContents(),['通过',solid,loose,'不适用']);
+        assert.ok((await page.locator('#summaryNote').textContent()).includes('缺少 SW'));
+        assert.ok((await page.locator('#basisRows').innerText()).includes(detail));
+        await page.waitForFunction(()=>!document.querySelector('#copyReport').disabled);
+        assert.equal(await page.evaluate(()=>reportBlob?.type),'image/png');
         await page.locator('#again').click();
-        console.log(type.name(),name,verdict,count,invalid);
       }
-      assert.deepEqual(problems,[]);
-      assert.deepEqual(unexpected,[]);
+      for(const [name,expectedVerdict,scope] of [['sw-only','不通过','缺少 STEP'],['both','不通过','均已提供']]){
+        await page.locator('#archive').setInputFiles(new URL('./'+name+'.zip',import.meta.url).pathname);
+        await page.locator('#result').waitFor({timeout:120000});
+        assert.equal(await page.locator('#verdict').textContent(),'交付审核'+expectedVerdict);
+        assert.ok((await page.locator('#summaryNote').textContent()).includes(scope));
+        await page.locator('#evidence summary').click();
+        await page.locator('#partRows tr').first().waitFor();
+        assert.match(await page.locator('#partRows').innerText(),/无法唯一确定已保存的零件配置/);
+        await page.locator('#again').click();
+      }
+      assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
+      console.log(browserType.name()+' passed STEP-only, SW-only, paired ZIP, report and review tests');
     }finally{await browser.close()}
   }
 }finally{if(server)await new Promise(resolve=>server.close(resolve))}
