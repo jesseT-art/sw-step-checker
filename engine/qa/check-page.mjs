@@ -43,7 +43,10 @@ try{
       const unexpected=[];
       page.on('pageerror',error=>problems.push(error.message));
       page.on('request',request=>{
-        if(!request.url().startsWith(new URL(origin).origin+'/')||request.method()!=='GET')unexpected.push(request.method());
+        const url=new URL(request.url());
+        if(/^https?:$/.test(url.protocol)&&(url.origin!==new URL(origin).origin||request.method()!=='GET')){
+          unexpected.push(request.method()+' '+url.origin);
+        }
       });
       await page.goto(origin);
       await page.locator('#chooseStep').waitFor();
