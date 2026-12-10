@@ -48,13 +48,24 @@ jobs:
             '
       - name: Assert parity with AI Checker reference results
         run: node engine/qa/check-engine.mjs
+      - name: Assemble the updated website
+        run: |
+          base64 --decode engine/qa/site.patch.gz.b64 | gzip -d > /tmp/module3-page.patch
+          git apply --unidiff-zero /tmp/module3-page.patch
+          echo 'c809413b4de36d48fcdf8a0b640818f416982e179f6c7ce9706ef7fae3d17aa5  index.html' | sha256sum -c
+      - name: Exercise Chromium and WebKit with STEP files
+        run: |
+          npm install --no-save --no-package-lock playwright@1.58.2
+          npx playwright install --with-deps chromium webkit
+          node engine/qa/check-page.mjs
       - name: Record the verified browser engine
         run: |
           cp .occt-install/LICENSE_LGPL_21.txt .occt-install/OCCT_LGPL_EXCEPTION.txt engine/
           git config user.name github-actions[bot]
           git config user.email 41898282+github-actions[bot]@users.noreply.github.com
-          git add engine/module3.mjs engine/module3.wasm engine/LICENSE_LGPL_21.txt engine/OCCT_LGPL_EXCEPTION.txt
-          git commit -m "Ship verified OCCT 7.9.3 WebAssembly assets"
+          git rm engine/qa/site.patch.gz.b64
+          git add index.html engine/module3.mjs engine/module3.wasm engine/LICENSE_LGPL_21.txt engine/OCCT_LGPL_EXCEPTION.txt
+          git commit -m "Ship verified Module 3 audit page and OCCT 7.9.3 engine"
           git fetch origin qa/module3-engine
           git rebase origin/qa/module3-engine
           git push origin HEAD:qa/module3-engine
