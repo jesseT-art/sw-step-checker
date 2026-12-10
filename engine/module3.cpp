@@ -14,6 +14,9 @@
 #include <STEPControl_Reader.hxx>
 #include <Standard_Failure.hxx>
 #include <StepBasic_ProductDefinition.hxx>
+#include <StepBasic_ProductDefinitionFormation.hxx>
+#include <StepBasic_Product.hxx>
+#include <StepRepr_ProductDefinitionShape.hxx>
 #include <StepRepr_AssemblyComponentUsage.hxx>
 #include <TCollection_AsciiString.hxx>
 #include <TCollection_ExtendedString.hxx>
@@ -63,6 +66,7 @@ struct ModelStructure {
   int products = 0;
   int relations = 0;
   bool missing = false;
+  std::vector<std::string> orphanNames;
 };
 
 struct SolidFinding {
@@ -81,12 +85,16 @@ struct SolidFinding {
 struct Health {
   int solids = 0;
   bool looseGeometry = false;
+  int faces = 0, edges = 0, vertices = 0;
+  std::set<std::string> orphanNames;
   std::vector<SolidFinding> findings;
   std::set<std::string> warnings;
 };
 
 struct Count {
   int occurrences = 0;
+  int leaves = 0;
+  std::set<std::string> looseParts;
   bool assembly = false;
   bool singlePart = false;
   std::set<std::string> warnings;
@@ -103,6 +111,8 @@ ModelStructure inspectGraph(const Handle(Interface_InterfaceModel)& model) {
   using Product = const StepBasic_ProductDefinition*;
   std::unordered_map<Product, std::vector<Product>> edges;
   ModelStructure result;
+  std::vector<Product> products;
+  std::unordered_set<Product> attached;
   for (int i = 1; i <= model->NbEntities(); ++i) {
     const auto& entity = model->Value(i);
     if (entity.IsNull()) {
@@ -114,7 +124,13 @@ ModelStructure inspectGraph(const Handle(Interface_InterfaceModel)& model) {
         type.find("ProductDefinitionReference") != std::string::npos) {
       throw std::runtime_error("external_reference");
     }
-    if (entity->IsKind(STANDARD_TYPE(StepBasic_ProductDefinition))) ++result.products;
+    const auto pd=Handle(StepBasic_ProductDefinition)::DownCast(entity);
+    if (!pd.IsNull()) { ++result.products; products.push_back(pd.get()); }
+    const auto pds=Handle(StepRepr_ProductDefinitionShape)::DownCast(entity);
+    if (!pds.IsNull()) {
+      const auto defined=pds->Definition().ProductDefinition();
+      if (!defined.IsNull()) attached.insert(defined.get());
+    }
     auto relation = Handle(StepRepr_AssemblyComponentUsage)::DownCast(entity);
     if (relation.IsNull()) continue;
     ++result.relations;
@@ -124,6 +140,7 @@ ModelStructure inspectGraph(const Handle(Interface_InterfaceModel)& model) {
       result.missing = true;
     } else {
       edges[parent.get()].push_back(child.get());
+      attached.insert(parent.get()); attached.insert(child.get());
     }
   }
 
@@ -140,6 +157,11 @@ ModelStructure inspectGraph(const Handle(Interface_InterfaceModel)& model) {
     visited.insert(product);
   };
   for (const auto& edge : edges) visit(edge.first, 0);
+  for (const auto pd : products) {
+    if (attached.count(pd) || pd->Formation().IsNull()) continue;
+    const auto product=pd->Formation()->OfProduct();
+    if (!product.IsNull() && !product->Name().IsNull()) result.orphanNames.emplace_back(product->Name()->ToCString());
+  }
   return result;
 }
 
@@ -154,6 +176,12 @@ ModelStructure readStep(STEPControl_Reader& reader, std::set<std::string>& warni
 
 void checkTransfer(const STEPControl_Reader& reader, std::set<std::string>& warnings) {
   if (hasFailures(reader.WS()->TransferReader()->LastCheckList())) warnings.insert("transfer_check_failed");
+}
+
+int independentCount(const TopoDS_Shape& shape, TopAbs_ShapeEnum type, TopAbs_ShapeEnum parent) {
+  TopTools_IndexedMapOfShape unique;
+  for (TopExp_Explorer it(shape,type,parent); it.More(); it.Next()) unique.Add(it.Current());
+  return unique.Extent();
 }
 
 bool looseGeometry(const TopoDS_Shape& shape) {
@@ -218,7 +246,8 @@ private:
 Health inspectHealth(STEPControl_Reader& reader) {
   Health result;
   progress(0);
-  readStep(reader, result.warnings);
+  const auto structure=readStep(reader, result.warnings);
+  result.orphanNames.insert(structure.orphanNames.begin(),structure.orphanNames.end());
   progress(1);
   const int roots = reader.NbRootsForTransfer();
   Handle(TransferProgress) indicator = new TransferProgress();
@@ -226,7 +255,10 @@ Health inspectHealth(STEPControl_Reader& reader) {
   checkTransfer(reader, result.warnings);
   const auto shape = reader.OneShape();
   if (shape.IsNull()) throw std::runtime_error("no_readable_shape");
-  result.looseGeometry = looseGeometry(shape);
+  result.faces = independentCount(shape, TopAbs_FACE, TopAbs_SOLID);
+  result.edges = independentCount(shape, TopAbs_EDGE, TopAbs_FACE);
+  result.vertices = independentCount(shape, TopAbs_VERTEX, TopAbs_EDGE);
+  result.looseGeometry = result.faces || result.edges || result.vertices;
   TopTools_IndexedMapOfShape solids;
   TopExp::MapShapes(shape, TopAbs_SOLID, solids);
   result.solids = solids.Extent();
@@ -340,7 +372,14 @@ Count inspectOccurrences(bool allowCount, std::vector<SolidFinding>& findings,
         const auto shape = tool->GetShape(definition);
         if (shape.IsNull()) {
           result.warnings.insert("missing_leaf_geometry");
-        } else if (allowCount) {
+        } else {
+          ++result.leaves;
+          if (!allowCount) {
+            if (looseGeometry(shape)) result.looseParts.insert(productName(definition));
+            if (!findings.empty()) matchFindings(shape.Moved(location),productName(definition),findings);
+            ancestry.erase(key);
+            return;
+          }
           auto cached = definitionValid.find(key);
           if (cached == definitionValid.end()) {
             TopTools_IndexedMapOfShape solids;
@@ -353,14 +392,17 @@ Count inspectOccurrences(bool allowCount, std::vector<SolidFinding>& findings,
           }
           if (cached->second) ++result.occurrences;
           else result.warnings.insert("missing_leaf_geometry");
-        } else {
-          matchFindings(shape.Moved(location), productName(definition), findings);
+
         }
       }
       ancestry.erase(key);
     };
 
+  int assemblyRoots=0;
+  for (int i=1; i<=roots.Length(); ++i) if(tool->IsAssembly(roots.Value(i))) ++assemblyRoots;
+  if (assemblyRoots>1) result.warnings.insert("multiple_assembly_roots");
   for (int i = 1; i <= roots.Length() && visited <= maxOccurrences; ++i) {
+    if (assemblyRoots && !tool->IsAssembly(roots.Value(i))) continue;
     visit(roots.Value(i), TopLoc_Location(), 0);
   }
   if (result.assembly != (structure.relations > 0)) result.warnings.insert("unverified_assembly_structure");
@@ -389,7 +431,7 @@ std::string json(const std::set<std::string>& values) {
   return out + ']';
 }
 
-std::string module3() {
+std::string analyzeModel(bool healthOnly) {
   try {
     auto reader = std::make_unique<STEPControl_Reader>();
     auto health = inspectHealth(*reader);
@@ -399,7 +441,7 @@ std::string module3() {
       });
     const bool healthy = !failure && health.findings.empty() && health.warnings.empty();
     Count count;
-    if (healthy) {
+    if (!healthOnly && healthy) {
       try {
         count = inspectOccurrences(true, health.findings, reader->WS());
       } catch (const std::exception&) {
@@ -417,24 +459,16 @@ std::string module3() {
           count.warnings.insert("incomplete_traversal");
         }
       }
-    } else if (!health.findings.empty()) {
+    } else if (!healthOnly) {
       try {
-        inspectOccurrences(false, health.findings, reader->WS());
-      } catch (const Standard_Failure&) {
-        // An independent XDE session is available below when names are unresolved.
-      } catch (const std::exception&) {
-      }
+        count=inspectOccurrences(false,health.findings,reader->WS());
+      } catch (...) { count.warnings.insert("incomplete_traversal"); }
       reader.reset();
-      const bool missingNames = std::any_of(health.findings.begin(), health.findings.end(),
-        [](const SolidFinding& row) { return !row.unreadable && row.partNames.empty(); });
-      if (missingNames) {
-        try {
-          inspectOccurrences(false, health.findings);
-        } catch (const Standard_Failure&) {
-          health.warnings.insert("part_names_unavailable");
-        } catch (const std::exception&) {
-          health.warnings.insert("part_names_unavailable");
-        }
+      const bool missingNames=std::any_of(health.findings.begin(),health.findings.end(),
+        [](const SolidFinding& row){ return !row.unreadable && row.partNames.empty(); });
+      if (!count.leaves || !count.warnings.empty() || missingNames) {
+        try { count=inspectOccurrences(false,health.findings); }
+        catch (...) { count.warnings.insert("incomplete_traversal"); }
       }
     }
     const bool complete = healthy && count.warnings.empty() && count.assembly && count.occurrences > 1;
@@ -442,6 +476,10 @@ std::string module3() {
     std::ostringstream out;
     out << std::boolalpha << std::setprecision(16)
         << "{\"solids\":" << health.solids << ",\"loose\":" << health.looseGeometry
+        << ",\"orphanNames\":" << json(health.orphanNames)
+        << ",\"independentFaces\":" << health.faces << ",\"independentEdges\":" << health.edges
+        << ",\"independentVertices\":" << health.vertices << ",\"looseParts\":" << json(count.looseParts)
+        << ",\"installed\":" << (!healthOnly && count.warnings.empty() && health.warnings.empty() && count.assembly && count.leaves ? std::to_string(count.leaves) : "null")
         << ",\"healthStatus\":" << json(failure ? "fail" : healthy ? "pass" : "review")
         << ",\"warnings\":" << json(health.warnings)
         << ",\"countWarnings\":" << json(count.warnings)
@@ -466,8 +504,11 @@ std::string module3() {
     return "{\"error\":" + json(error.what()) + "}";
   }
 }
+std::string module3() { return analyzeModel(false); }
+std::string checkPart() { return analyzeModel(true); }
 } // namespace
 
 EMSCRIPTEN_BINDINGS(step_audit_engine) {
   emscripten::function("module3", &module3);
+  emscripten::function("checkPart", &checkPart);
 }
