@@ -69,6 +69,7 @@ try{
         assert.equal(await page.locator('#verdict').textContent(),'交付审核'+expectedVerdict);
         assert.ok((await page.locator('#summaryNote').textContent()).includes(scope));
         await page.locator('#evidence summary').click();
+        await page.locator('#partRows tr').first().waitFor();
         assert.match(await page.locator('#partRows').innerText(),/无法唯一确定已保存的零件配置/);
         await page.locator('#again').click();
       }
