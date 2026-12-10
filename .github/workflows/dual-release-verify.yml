@@ -1,0 +1,69 @@
+name: Verify SW and STEP package acceptance
+on:
+  push:
+    branches: [qa/module3-engine]
+    paths: [.github/workflows/dual-release-verify.yml]
+permissions:
+  contents: write
+concurrency:
+  group: dual-geometry-qa
+  cancel-in-progress: true
+jobs:
+  web-engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: qa/dual-geometry
+      - uses: actions/cache/restore@v4
+        with:
+          path: .occt-install
+          key: occt-7.9.3-emsdk-3.1.73-step-o2-exceptions-v1
+          fail-on-cache-miss: true
+      - name: Link the STEP module
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e EM_CACHE=/tmp/emscripten-cache \
+            -v "$PWD:/src" -w /src emscripten/emsdk:3.1.73 bash -eo pipefail -c '
+              em++ -O2 -std=c++17 -fexceptions --bind -I.occt-install/include engine/module3.cpp \
+                -Wl,--start-group .occt-install/lib/*.a -Wl,--end-group \
+                -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createStepModule3 \
+                -sENVIRONMENT=web,worker,node -sALLOW_MEMORY_GROWTH=1 \
+                -sINITIAL_MEMORY=67108864 -sMAXIMUM_MEMORY=3221225472 -sSTACK_SIZE=4194304 \
+                -sFORCE_FILESYSTEM=1 -sEXPORTED_RUNTIME_METHODS=FS \
+                -o engine/module3.mjs
+            '
+      - name: Fetch the pinned SW geometry reader
+        uses: actions/checkout@v4
+        with:
+          repository: cehaho/OpenSW
+          ref: 45b4bc675c8c0b0f7f803e159bed7c094b1c7f54
+          path: upstream
+          sparse-checkout: |
+            src/sldprt
+          persist-credentials: false
+      - name: Build audit page and geometry reader
+        run: |
+          python3 dual-qa/assemble.py
+          python3 engine/qa/bundle.py upstream engine/sw-reader.zip
+          python3 engine/qa/make-zip-tests.py
+      - name: Validate the CAD kernel
+        run: node engine/qa/check-engine.mjs
+      - name: Test both browsers and the 100-installation boundary
+        run: |
+          npm install --no-save --no-package-lock playwright@1.58.2
+          npx playwright install --with-deps chromium webkit
+          node engine/qa/check-page.mjs
+      - name: Stage verified website
+        run: |
+          mkdir -p /tmp/dual-artifacts
+          tar cf /tmp/dual-artifacts/site.tar index.html engine/{module3.cpp,module3.wasm,module3.mjs,sw-reader.zip} engine/qa/{bundle.py,boundaries.json,check-page.mjs,make-zip-tests.py}
+          git restore index.html engine/module3.wasm engine/module3.mjs
+          git fetch origin release/dual-geometry
+          git switch -C website-build origin/release/dual-geometry
+          tar xf /tmp/dual-artifacts/site.tar
+          git add index.html engine/{module3.cpp,module3.wasm,module3.mjs,sw-reader.zip} engine/qa/{bundle.py,boundaries.json,check-page.mjs,make-zip-tests.py}
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          if ! git diff --cached --quiet; then git commit -m "Audit each supplied assembly, including its 100 installed parts"; fi
+          git push origin HEAD:release/dual-geometry
