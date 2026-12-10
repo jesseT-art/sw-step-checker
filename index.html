@@ -4704,7 +4704,9 @@ let entries=[],title='',worker,url,epoch=0,latest=null,field='',extra=null,chose
 const isSupported=n=>/\.(sldasm|sldprt|stp|step|zip|7z|rar)$/i.test(n);
 const ignored=p=>p.replace(/\\/g,'/').split('/').some(x=>x.startsWith('.')||x.startsWith('~')||x==='__MACOSX');
 const currentEntries=()=>extra?[...entries,{path:'单独选择的STP/'+extra.name,file:extra}]:entries;
-function release(){epoch++;clearTimeout(healthTimer);if(worker)worker.terminate();worker=null;if(url)URL.revokeObjectURL(url);url='';busy(false)}
+let phaseClock=0;
+const completedSteps=new Map();
+function release(){clearInterval(phaseClock);epoch++;clearTimeout(healthTimer);if(worker)worker.terminate();worker=null;if(url)URL.revokeObjectURL(url);url='';busy(false)}
 function busy(on){for(const id of ['chooseFolder','chooseArchive','chooseStep'])$(id).disabled=on||readingDrop}
 function stage(s,p){visible('stage',true);putText('state',s);visible('track',p!==null);if(p!==null){$('fill').style.width=p+'%';$('track').setAttribute('aria-valuenow',String(p))}}
 function problem(msg){release();visible('choice',false);visible('cancel',false);visible('intake',true);visible('result',false);putText('error',msg);visible('error',true);visible('retry',entries.length>0);stage('尚未完成审核',null)}
@@ -4752,7 +4754,7 @@ function start(){
     busy(true);
   }catch(e){problem(e.message)}
 }
-function checkStepHealth(data){
+async function checkStepHealth(data){
   release();
   const bytes=data.stepBytes;delete data.stepBytes;
   const finish=health=>{
@@ -4762,6 +4764,18 @@ function checkStepHealth(data){
     paint();if($('standards').hidden)window.scrollTo(0,0);
   };
   if(!bytes){finish({error:data.stepIssue||'read_failed'});return}
+  let key='';
+  const lookupEpoch=epoch;
+  busy(true);
+  stage('正在识别 STEP 文件',null);
+  if(window.crypto?.subtle){
+    try{
+      const digest=await crypto.subtle.digest('SHA-256',bytes);
+      key=Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('');
+    }catch{}
+    if(epoch!==lookupEpoch)return;
+    if(completedSteps.has(key)){finish(completedSteps.get(key));return}
+  }
   try{
     stage('正在加载模块三 CAD 内核',null);busy(true);
     const w=new Worker(new URL('engine/runner.js',window.location.href),{type:'module'});
@@ -4770,6 +4784,13 @@ function checkStepHealth(data){
       clearTimeout(healthTimer);
       healthTimer=setTimeout(()=>{if(id===epoch)finish({error:'timeout'})},1200000);
     };
+    let transferStarted=0, transferPercent=null;
+    const showTransfer=()=>{
+      const seconds=Math.floor((performance.now()-transferStarted)/1000);
+      const elapsed=Math.floor(seconds/60)+' 分 '+(seconds%60)+' 秒';
+      const percent=transferPercent===null?'':' '+transferPercent+'%';
+      stage('正在转换 STEP 几何'+percent+' · 已用 '+elapsed,transferPercent);
+    };
     w.onmessage=({data:m})=>{
       if(id!==epoch)return;
       if(m.type==='checking'){expectProgress();stage('正在核验 STEP 实体和装配结构',null)}
@@ -4777,9 +4798,23 @@ function checkStepHealth(data){
         expectProgress();
         const phases=['正在解析 STEP 数据','正在转换 STEP 几何','正在核验实体 '+m.completed+' / '+m.total,
           '正在定位异常零件','正在读取 STEP 装配树','正在展开 STEP 装配树'];
+        if(m.phase===1){
+          if(!transferStarted){transferStarted=performance.now();phaseClock=setInterval(showTransfer,1000)}
+          if(m.total>0)transferPercent=m.completed;
+          showTransfer();return;
+        }
+        clearInterval(phaseClock);
         stage(phases[m.phase],m.phase===2&&m.total?Math.round(100*m.completed/m.total):null);
       }
-      if(m.type==='result')finish(m.health);
+      if(m.type==='result'){
+        const h=m.health;
+        if(key&&!h.error&&(h.healthStatus==='fail'||h.countStatus==='ready'||h.countStatus==='part')
+          &&!h.warnings?.length&&!h.countWarnings?.length&&!h.defects?.some(d=>d.unreadable)){
+          if(completedSteps.size>=8)completedSteps.delete(completedSteps.keys().next().value);
+          completedSteps.set(key,h);
+        }
+        finish(h);
+      }
     };
     w.onerror=()=>{if(id===epoch)finish({error:'engine_unavailable'})};
     w.onmessageerror=()=>{if(id===epoch)finish({error:'read_failed'})};
