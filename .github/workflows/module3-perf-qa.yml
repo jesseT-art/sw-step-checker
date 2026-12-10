@@ -1,4 +1,4 @@
-name: Validate the large-STEP optimization
+name: Validate large-file progress and completion
 on:
   push:
     branches: [qa/module3-engine]
@@ -33,6 +33,33 @@ jobs:
             '
       - name: Assert parity with AI Checker reference results
         run: node engine/qa/check-engine.mjs
+      - name: Prepare the progress display
+        run: |
+          cat >/tmp/module3-progress.patch <<'PATCH'
+          diff --git a/index.html b/index.html
+          index 8f18b98..c83b24c 100644
+          --- a/index.html
+          +++ b/index.html
+          @@ -4768,0 +4769,4 @@ function checkStepHealth(data){
+          +    const expectProgress=()=>{
+          +      clearTimeout(healthTimer);
+          +      healthTimer=setTimeout(()=>{if(id===epoch)finish({error:'timeout'})},1200000);
+          +    };
+          @@ -4771 +4775,7 @@ function checkStepHealth(data){
+          -      if(m.type==='checking')stage('正在核验 STEP 实体和装配结构',null);
+          +      if(m.type==='checking'){expectProgress();stage('正在核验 STEP 实体和装配结构',null)}
+          +      if(m.type==='progress'){
+          +        expectProgress();
+          +        const phases=['正在解析 STEP 数据','正在转换 STEP 几何','正在核验实体 '+m.completed+' / '+m.total,
+          +          '正在定位异常零件','正在读取 STEP 装配树','正在展开 STEP 装配树'];
+          +        stage(phases[m.phase],m.phase===2&&m.total?Math.round(100*m.completed/m.total):null);
+          +      }
+          @@ -4776 +4786 @@ function checkStepHealth(data){
+          -    healthTimer=setTimeout(()=>{if(id===epoch)finish({error:'timeout'})},600000);
+          +    expectProgress();
+          PATCH
+          git apply --unidiff-zero /tmp/module3-progress.patch
+          echo '99b6a0c2d6eea48358c099da3d47199eede7ad427f4fc08750c5a525f3cb4ead  index.html' | sha256sum -c
       - name: Exercise Chromium and WebKit with STEP files
         run: |
           npm install --no-save --no-package-lock playwright@1.58.2
@@ -43,13 +70,17 @@ jobs:
         run: |
           mkdir /tmp/module3-perf
           cp engine/{module3.cpp,runner.js,module3.mjs,module3.wasm} /tmp/module3-perf/
-          git fetch origin qa/module3-performance
-          git checkout -B perf-release origin/qa/module3-performance
-          cp /tmp/module3-perf/* engine/
+          cp index.html /tmp/module3-perf/index.html
+          git reset --hard HEAD
+          git fetch origin qa/module3-progress
+          git checkout -B perf-release origin/qa/module3-progress
+          cp /tmp/module3-perf/module3.* engine/
+          cp /tmp/module3-perf/runner.js engine/
+          cp /tmp/module3-perf/index.html index.html
           git config user.name github-actions[bot]
           git config user.email 41898282+github-actions[bot]@users.noreply.github.com
-          git add engine/{module3.cpp,runner.js,module3.mjs,module3.wasm}
+          git add index.html engine/{module3.cpp,runner.js,module3.mjs,module3.wasm}
           if git diff --cached --quiet; then exit 0; fi
-          git commit -m "Reuse the STEP transfer for defect names and avoid worker file copies"
+          git commit -m "Display STEP processing progress and allow active large-file audits to finish"
           sha256sum engine/module3.wasm
-          git push origin HEAD:qa/module3-performance
+          git push origin HEAD:qa/module3-progress
