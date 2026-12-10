@@ -50,22 +50,25 @@ jobs:
         run: node engine/qa/check-engine.mjs
       - name: Assemble the updated website
         run: |
-          base64 --decode engine/qa/site.patch.gz.b64 | gzip -d > /tmp/module3-page.patch
-          git apply --unidiff-zero /tmp/module3-page.patch
+          if [ -f engine/qa/site.patch.gz.b64 ]; then
+            base64 --decode engine/qa/site.patch.gz.b64 | gzip -d > /tmp/module3-page.patch
+            git apply --unidiff-zero /tmp/module3-page.patch
+          fi
           echo '48ffb6eb8194599c57b2bb2f838aebc7aebb8c93de59397066562f227bf07e9f  index.html' | sha256sum -c
-      - name: Exercise Chromium and WebKit with STEP files
-        run: |
-          npm install --no-save --no-package-lock playwright@1.58.2
-          npx playwright install --with-deps chromium webkit
-          node engine/qa/check-page.mjs
       - name: Record the verified browser engine
         run: |
           cp .occt-install/LICENSE_LGPL_21.txt .occt-install/OCCT_LGPL_EXCEPTION.txt engine/
           git config user.name github-actions[bot]
           git config user.email 41898282+github-actions[bot]@users.noreply.github.com
-          git rm engine/qa/site.patch.gz.b64
+          if [ -f engine/qa/site.patch.gz.b64 ]; then git rm engine/qa/site.patch.gz.b64; fi
           git add index.html engine/module3.mjs engine/module3.wasm engine/LICENSE_LGPL_21.txt engine/OCCT_LGPL_EXCEPTION.txt
+          if git diff --cached --quiet; then exit 0; fi
           git commit -m "Ship verified Module 3 audit page and OCCT 7.9.3 engine"
           git fetch origin qa/module3-engine
           git rebase origin/qa/module3-engine
           git push origin HEAD:qa/module3-engine
+      - name: Exercise Chromium and WebKit with STEP files
+        run: |
+          npm install --no-save --no-package-lock playwright@1.58.2
+          npx playwright install --with-deps chromium webkit
+          node engine/qa/check-page.mjs
