@@ -47,7 +47,7 @@ jobs:
                 -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createStepModule3 \
                 -sENVIRONMENT=web,worker,node -sALLOW_MEMORY_GROWTH=1 \
                 -sINITIAL_MEMORY=67108864 -sMAXIMUM_MEMORY=3221225472 -sSTACK_SIZE=4194304 \
-                -sFORCE_FILESYSTEM=1 -sEXPORTED_RUNTIME_METHODS=FS -lworkerfs.js \
+                -sFORCE_FILESYSTEM=1 -sEXPORTED_RUNTIME_METHODS=FS \
                 -o engine/module3.mjs
             '
       - name: Assert parity with AI Checker reference results
