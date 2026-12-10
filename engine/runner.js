@@ -11,6 +11,7 @@ self.onmessage=async ({data: bytes})=>{
     fs.mkdir('/audit');
     fs.writeFile('/audit/input.step',new Uint8Array(bytes),{canOwn:true});
     self.postMessage({type:'checking'});
+    engine.auditProgress=(phase,completed,total)=>self.postMessage({type:'progress',phase,completed,total});
     self.postMessage({type:'result',health:JSON.parse(engine.module3())});
   } catch(error) {
     const text=String(error);
