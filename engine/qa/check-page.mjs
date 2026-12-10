@@ -29,10 +29,10 @@ if(!originOverride){
 }
 const origin=originOverride||'http://127.0.0.1:'+server.address().port+'/';
 const expected={
-  'assembly-200':['模块三质量通过','200件','0个',false],
-  'assembly-199':['模块三质量未通过','199件','0个',false],
-  'open-shell':['模块三质量未通过','未统计','0个',false],
-  'nested-voids':['模块三质量未通过','未统计','1个',true],
+  'assembly-200':['STEP 健康检查通过','200件','0个',false],
+  'assembly-199':['STEP 健康检查通过','199件','0个',false],
+  'open-shell':['STEP 健康检查未通过','未统计','0个',false],
+  'nested-voids':['STEP 健康检查未通过','未统计','1个',true],
 };
 try{
   for(const [type,names] of [[chromium,Object.keys(expected)],[webkit,['assembly-200','nested-voids']]]){
