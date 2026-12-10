@@ -121,7 +121,7 @@ ModelStructure inspectGraph(const Handle(Interface_InterfaceModel)& model) {
 
   std::unordered_set<Product> visited, active;
   std::function<void(Product, int)> visit = [&](Product product, int depth) {
-    if (depth > maxDepth || active.count(product)) throw std::runtime_error("invalid_product_graph");
+    if (depth >= maxDepth || active.count(product)) throw std::runtime_error("invalid_product_graph");
     if (visited.count(product)) return;
     active.insert(product);
     const auto found = edges.find(product);
@@ -330,7 +330,7 @@ Count inspectOccurrences(bool allowCount, std::vector<SolidFinding>& findings) {
     visit(roots.Value(i), TopLoc_Location(), 0);
   }
   if (result.assembly != (structure.relations > 0)) result.warnings.insert("unverified_assembly_structure");
-  result.singlePart = !result.assembly && roots.Length() == 1 && result.occurrences == 1;
+  result.singlePart = roots.Length() == 1 && result.occurrences == 1;
   return result;
 }
 
