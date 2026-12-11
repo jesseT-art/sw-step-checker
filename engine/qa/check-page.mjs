@@ -49,14 +49,25 @@ try{
       await page.goto(origin);
       await page.locator('#chooseStep').waitFor();
       await page.locator('#openStandards').click();
-      assert.doesNotMatch(await page.locator('#standards').innerText(),/原生率/);
+      assert.doesNotMatch(await page.locator('#standards').innerText(),/原生率|总装一致性/);
       await page.locator('#backAudit').click();
-      for(const [name,verdict,solid,loose,detail] of expected){
+      const paired = await page.evaluate(() => {
+        const sw = {
+          hasSW:true, root:'assembly.SLDASM', swCount:100, swIssues:[], assemblyGeometry:[],
+          rows:[{path:'part.SLDPRT', n:100, status:'pass', solids:1}],
+          step:'assembly.step', stepDeclared:200,
+        };
+        const step = {solids:1, warnings:[], countWarnings:[], countStatus:'ready', installed:200, defects:[]};
+        const result = evaluatePackage(sw,step);
+        return {verdict:result.verdict, rules:result.rules.map(({key}) => key)};
+      });
+      assert.deepEqual(paired,{verdict:'pass', rules:['read','solid','count']});
+      for(const [name,verdict,solid,count,detail] of expected){
         const buffer=gunzipSync(Buffer.from(fixtures[name+'.step'].gzipBase64,'base64'));
         await page.locator('#stepInput').setInputFiles({name:'test.step',mimeType:'application/octet-stream',buffer});
         await page.locator('#result').waitFor({timeout:120000});
         assert.equal(await page.locator('#verdict').textContent(),'交付审核'+verdict);
-        assert.deepEqual(await page.locator('#rules .metric-value').allTextContents(),['通过',solid,loose,'不适用']);
+        assert.deepEqual(await page.locator('#rules .metric-value').allTextContents(),['通过',solid,count]);
         assert.ok((await page.locator('#summaryNote').textContent()).includes('缺少 SW'));
         assert.ok((await page.locator('#basisRows').innerText()).includes(detail));
         await page.waitForFunction(()=>!document.querySelector('#copyReport').disabled);
