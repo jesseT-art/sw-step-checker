@@ -27,13 +27,42 @@ function display(name,flat=false) {
     'def chunk(k,v):return struct.pack(">I",len(v))+k+v+struct.pack(">I",zlib.crc32(k+v))',
     'png=bytes.fromhex("89504e470d0a1a0a")+chunk(b"IHDR",struct.pack(">IIBBBBB",2,2,8,2,0,0,0))+chunk(b"IDAT",zlib.compress(bytes.fromhex("001230600070ff00224466aabbcc")))+chunk(b"IEND",b"")',
     'def label(v):return bytes.fromhex("fffeff")+bytes([len(v)])+v.encode("utf-16le")',
+    'def paint(r,g,b):return label("defaultplastic")+bytes([2,r,g,b,0])+struct.pack("<9f",1,0,0,0,1,0,0,0,1)+bytes(40)+label("graphics/color.p2m")',
     'if sys.argv[1]=="assembly":',
     ' refs="".join(f\'<swReference swName="block" swReferenceNumber="{i}" swModelRef="2" swTransform="1 0 0 0 0 1 0 0 0 0 1 0 {x} 0 0 1"/>\' for i,x in enumerate([0,12],1))',
     ' xml=f\'<root><swConfiguration swName="main" swModelRef="1"/><swFile id="a" swDocType="ASSEMBLY"/><swFile id="b" swDocType="PART"/><swModel id="1" swFileRef="a">{refs}</swModel><swModel id="2" swFileRef="b"/></root>\'',
-    ' data=stream("SWXMLContents/CompInstanceTree",xml.encode())+stream("Contents/DisplayLists",label("block-1@main")+label("block.sldprt")+face)',
-    'else:data=stream("PreviewPNG",png) if sys.argv[1]=="flat" else stream("Contents/DisplayLists",face)',
+    ' data=stream("SWXMLContents/CompInstanceTree",xml.encode())+stream("Contents/DisplayLists",label("block-1@main")+label("block.sldprt")+face+paint(0,80,240)+label("block-2@main")+label("block.sldprt")+paint(0,190,40))+stream("PreviewPNG",png)',
+    'else:data=stream("PreviewPNG",png) if sys.argv[1]=="flat" else stream("Contents/DisplayLists",face+paint(0,80,240))',
     'sys.stdout.buffer.write(data)'
   ].join('\n'),flat?'flat':name.endsWith('SLDASM')?'assembly':'mesh']));
+}
+// An unreferenced RGB record must not color anything. A face-specific
+// colour overrides the solid style, including on repeated placements.
+function withStyles(bytes, targets=[[15,'1.,0.,0.'],[17,'0.,1.,0.'],[137,'0.,1.,0.']]){
+  const list=["#9088=COLOUR_RGB('unused',0.,0.,1.);"];
+  for(const [i,[id,rgb]] of targets.entries()){
+    const k=9100+i*10;
+    list.push("#"+k+"=COLOUR_RGB('colour',"+rgb+");",
+      "#"+(k+1)+"=FILL_AREA_STYLE_COLOUR('',#"+k+");",
+      "#"+(k+2)+"=FILL_AREA_STYLE('',(#"+(k+1)+"));",
+      "#"+(k+3)+"=SURFACE_STYLE_FILL_AREA(#"+(k+2)+");",
+      "#"+(k+4)+"=SURFACE_SIDE_STYLE('',(#"+(k+3)+"));",
+      "#"+(k+5)+"=SURFACE_STYLE_USAGE(.BOTH.,#"+(k+4)+");",
+      "#"+(k+6)+"=PRESENTATION_STYLE_ASSIGNMENT((#"+(k+5)+"));",
+      "#"+(k+7)+"=STYLED_ITEM('',(#"+(k+6)+"),#"+id+");");
+  }
+  return Buffer.from(bytes.toString('latin1').replace('ENDSEC;\nEND-ISO',list.join('\n')+'\nENDSEC;\nEND-ISO'),'latin1');
+}
+async function hues(locator){
+  return locator.evaluate(async image=>{
+    await image.decode();
+    const c=document.createElement('canvas');c.width=320;c.height=240;
+    const ctx=c.getContext('2d');ctx.drawImage(image,0,0,c.width,c.height);
+    const p=ctx.getImageData(0,0,c.width,c.height).data,colors=[0,0,0];
+    for(let i=0;i<p.length;i+=4)for(let j=0;j<3;j++)
+      if(p[i+j]>50+Math.max(p[i+(j+1)%3],p[i+(j+2)%3]))colors[j]++;
+    return colors;
+  });
 }
 const archive=(validStep)=>file('delivery.zip',execFileSync('python3',['-c',[
   'import io,sys,zipfile',
@@ -93,6 +122,21 @@ async function run(type,root) {
     await page.locator('#navRules').click();
     await page.getByText('STEP 模块三验收标准',{exact:true}).waitFor();
     await page.locator('#backToAudit').click();
+    assert.deepEqual(await page.locator('#fileButton,#archiveButton,#folderButton').evaluateAll(buttons=>
+      buttons.map(b=>[b.id,b.classList.contains('primary')])),[['archiveButton',true],['folderButton',false],['fileButton',false]]);
+    for(const width of [360,1280]){
+      await page.setViewportSize({width,height:860});
+      const strip=await page.locator('#fileButton,#archiveButton,#folderButton').evaluateAll(buttons=>buttons.map(b=>{
+        const {x,y,width}=b.getBoundingClientRect();
+        return {x,y,width,fill:getComputedStyle(b).backgroundColor,ok:b.scrollWidth<=b.clientWidth+1};
+      }));
+      assert.ok(strip.every((b,i)=>b.ok && b.x>=0 && b.x+b.width<=width && Math.abs(b.y-strip[0].y)<1 && (!i||b.x>strip[i-1].x)),JSON.stringify(strip));
+      assert.notEqual(strip[0].fill,strip[1].fill);assert.equal(strip[1].fill,strip[2].fill);
+    }
+    for(const kind of ['archive','folder','file']){
+      const [picker]=await Promise.all([page.waitForEvent('filechooser'),page.locator('#'+kind+'Button').click()]);
+      assert.equal(await picker.element().getAttribute('id'),kind+'Input');
+    }
     const input=page.locator('#fileInput');
     async function reset(){if(await page.locator('#clearButton').isVisible())await page.locator('#clearButton').click()}
     async function wait(){
@@ -139,9 +183,19 @@ async function run(type,root) {
       return columns;
     });
     assert.deepEqual(columns,[true,false,true]);
+    const swColors=await hues(sw.locator('figure[data-view=front] img'));
+    assert.ok(swColors[1]>50 && swColors[2]>50 && !swColors[0],String(swColors));
+    await sw.locator('.sw-original').click();
+    assert.match(await page.locator('#zoomTitle').textContent(),/文件内保存/);
+    assert.equal(await page.locator('#zoomImage').evaluate(async i=>{await i.decode();return i.naturalWidth;}),2);
+    await page.keyboard.press('Escape');
     await reset();await input.setInputFiles([mesh,cached,file('sample.stp',step('assembly-100'))]);await wait();
     assert.equal(await status(),'通过');
     await fourViews(sw);await fourViews(main);
+    assert.ok(await sw.locator('.sw-original').isHidden());
+    assert.deepEqual(await hues(main.locator('figure[data-view=iso] img')),[0,0,0]);
+    assert.match(await main.locator('.preview-caption').textContent(),/灰色/);
+    assert.match(await sw.locator('.preview-caption').textContent(),/SW 文件配色/);
     assert.equal(loaded.size,resources.size);
     await page.route(/^https?:/,r=>{errors.push('unexpected model request');return r.abort()});
     await sw.locator('button[data-view="front"]').click();
@@ -189,6 +243,15 @@ async function run(type,root) {
         assert.ok((await page.evaluate(()=>window.localCopy)).includes(name));
       }
     }
+    await runStep('paint',withStyles(step('single-part')),[1,0,1,0],false);
+    await fourViews(main);
+    assert.match(await main.locator('.preview-caption').textContent(),/STEP 文件配色/);
+    const faceStyle=await hues(main.locator('figure[data-view=iso] img'));
+    assert.ok(faceStyle[0]>500 && faceStyle[1]>500 && !faceStyle[2],String(faceStyle));
+    await runStep('repeat-paint',withStyles(step('assembly-100'),[[452,'1.,0.,0.']]),[100,0,100,0],true);
+    await fourViews(main);
+    assert.ok((await hues(main.locator('figure[data-view=iso] img')))[0]>25);
+    console.log(type.name(),'RGB, per-face styles, occurrence overrides and neutral fallback OK');
     for(const n of [20,99,100,199,200])await runStep('asm-'+n,step('assembly-'+n),[n,0,n,0],n>=100);
     await runStep('surface-only',step('surface-only'),[1,1,0,0],false,1);
     await runStep('open-shell',step('open-shell'),[1,1,0,'—'],false,1);
